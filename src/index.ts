@@ -2,10 +2,12 @@ import express, { Request, Response, NextFunction } from "express";
 import config from "./config";
 import logger from "./utils/logger";
 import { errorMiddleware } from "./middlewares/errorMiddleware";
+import { rateLimitMiddleware } from "./middlewares/rateLimitMiddleware";
 
 const app = express();
 
 app.use(express.json());
+app.use(rateLimitMiddleware);
 
 app.get("/health", (req: Request, res: Response) => {
   res.json({

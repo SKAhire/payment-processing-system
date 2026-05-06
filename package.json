@@ -9,7 +9,8 @@
     "dev": "nodemon src/index.ts",
     "test": "jest --coverage",
     "test:watch": "jest --watch",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "migrate": "ts-node src/db/migrate.ts"
   },
   "author": "Guru",
   "license": "ISC",
