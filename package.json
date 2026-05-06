@@ -1,8 +1,8 @@
 {
   "name": "payment-processing-system",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "description": "Production-grade payment processing system with retry logic, circuit breaker, and webhook handling",
+  "main": "dist/index.js",
   "scripts": {
     "build": "tsc",
     "start": "node dist/index.js",
@@ -22,13 +22,14 @@
     "pg": "^8.20.0",
     "rate-limiter-flexible": "^11.0.2",
     "stripe": "^22.1.0",
-    "uuid": "^14.0.0",
+    "uuid": "^9.0.0",
     "winston": "^3.19.0",
     "zod": "^4.4.3"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",
     "@types/jest": "^30.0.0",
+    "@types/mocha": "^10.0.10",
     "@types/node": "^25.6.0",
     "@types/pg": "^8.20.0",
     "@types/supertest": "^7.2.0",

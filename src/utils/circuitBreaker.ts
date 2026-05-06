@@ -18,6 +18,7 @@ export class CircuitBreaker {
   private failureCount = 0;
   private successCount = 0;
   private lastFailureTime: Date | undefined;
+  private timeoutId: NodeJS.Timeout | null = null;
 
   private readonly circuitName: string;
   private readonly failureThreshold: number;
@@ -32,13 +33,6 @@ export class CircuitBreaker {
   }
 
   get currentState(): CircuitState {
-    if (this.state === CircuitState.OPEN) {
-      const now = Date.now();
-      const lastFailure = this.lastFailureTime?.getTime() || 0;
-      if (now - lastFailure >= this.timeoutMs) {
-        this.state = CircuitState.HALF_OPEN;
-      }
-    }
     return this.state;
   }
 
@@ -77,9 +71,18 @@ export class CircuitBreaker {
       this.failureCount++;
       if (this.failureCount >= this.failureThreshold) {
         this.state = CircuitState.OPEN;
+        this.timeoutId = setTimeout(() => {
+          this.state = CircuitState.HALF_OPEN;
+        }, this.timeoutMs);
       }
     } else if (this.state === CircuitState.HALF_OPEN) {
       this.state = CircuitState.OPEN;
+      if (this.timeoutId) {
+        clearTimeout(this.timeoutId);
+      }
+      this.timeoutId = setTimeout(() => {
+        this.state = CircuitState.HALF_OPEN;
+      }, this.timeoutMs);
     }
   }
 
@@ -88,6 +91,10 @@ export class CircuitBreaker {
     this.failureCount = 0;
     this.successCount = 0;
     this.lastFailureTime = undefined;
+    if (this.timeoutId) {
+      clearTimeout(this.timeoutId);
+      this.timeoutId = null;
+    }
   }
 
   getMetrics(): CircuitMetrics {

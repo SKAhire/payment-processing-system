@@ -9,12 +9,13 @@ import {
 } from "../types";
 import { ValidationError } from "../utils/errors";
 import { pool } from "../db/pool";
+import { paymentEventRepository } from "./paymentEventRepository";
 
 function mapRowToPayment(row: Record<string, unknown>): Payment {
   return {
     id: row.id as string,
     idempotencyKey: row.idempotency_key as string,
-    amount: row.amount as number,
+    amount: parseInt(row.amount as string, 10),
     currency: row.currency as string,
     status: row.status as PaymentStatus,
     gatewayReference: (row.gateway_reference ?? null) as string | null,
@@ -63,7 +64,7 @@ export class PaymentRepository {
     try {
       const rows = await this.query<Record<string, unknown>>(
         `INSERT INTO payments (
-          id, idempotency_key, amount, currency, status, 
+          id, idempotency_key, amount, currency, status,
           max_retries, metadata, created_at, updated_at
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
         RETURNING *`,
@@ -81,7 +82,21 @@ export class PaymentRepository {
         client,
       );
 
-      return mapRowToPayment(rows[0]!);
+      const payment = mapRowToPayment(rows[0]!);
+
+      // Record initial event: null -> pending
+      await paymentEventRepository.record(
+        {
+          paymentId: id,
+          fromStatus: null,
+          toStatus: PaymentStatus.PENDING,
+          actor: "system",
+          reason: "Payment created",
+        },
+        client,
+      );
+
+      return payment;
     } catch (error: unknown) {
       const pgError = error as { code?: string };
       if (pgError.code === "23505") {
@@ -106,10 +121,11 @@ export class PaymentRepository {
     return rows.length ? mapRowToPayment(rows[0]!) : null;
   }
 
-  async findByIdempotencyKey(key: string): Promise<Payment | null> {
+  async findByIdempotencyKey(key: string, client?: PoolClient): Promise<Payment | null> {
     const rows = await this.query<Record<string, unknown>>(
       "SELECT * FROM payments WHERE idempotency_key = $1",
       [key],
+      client,
     );
     return rows.length ? mapRowToPayment(rows[0]!) : null;
   }
@@ -119,14 +135,14 @@ export class PaymentRepository {
     fromStatus: PaymentStatus,
     toStatus: PaymentStatus,
     updates?: {
-      gatewayReference?: string;
-      lastError?: string;
+      gatewayReference?: string | null;
+      lastError?: string | null;
       nextRetryAt?: Date | null;
       retryCount?: number;
     },
     client?: PoolClient,
   ): Promise<Payment | null> {
-    const setClause: string[] = ["status = $4", "updated_at = NOW()"];
+    const setClause: string[] = ["status = $3", "updated_at = NOW()"];
     const values: unknown[] = [paymentId, fromStatus, toStatus];
     let paramIdx = 4;
 
@@ -166,9 +182,9 @@ export class PaymentRepository {
     client?: PoolClient,
   ): Promise<Payment | null> {
     const rows = await this.query<Record<string, unknown>>(
-      `UPDATE payments 
-       SET locked_at = NOW(), locked_by = $2 
-       WHERE id = $1 AND locked_at IS NULL 
+      `UPDATE payments
+       SET locked_at = NOW(), locked_by = $2
+       WHERE id = $1 AND locked_at IS NULL AND status IN ('pending', 'failed')
        RETURNING *`,
       [paymentId, workerId],
       client,

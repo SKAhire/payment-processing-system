@@ -32,13 +32,13 @@ export interface Payment {
   amount: number;
   currency: string;
   status: PaymentStatus;
-  gatewayReference?: string | null;
+  gatewayReference: string | null;
   retryCount: number;
   maxRetries: number;
-  nextRetryAt?: Date | null;
-  lockedAt?: Date | null;
-  lockedBy?: string | null;
-  lastError?: string | null;
+  nextRetryAt: Date | null;
+  lockedAt: Date | null;
+  lockedBy: string | null;
+  lastError: string | null;
   metadata: Record<string, unknown>;
   createdAt: Date;
   updatedAt: Date;
@@ -79,8 +79,6 @@ export interface PaymentResponse {
   status: PaymentStatus;
   gatewayReference?: string | null;
   retryCount: number;
-  maxRetries: number;
-  nextRetryAt?: Date | null;
   lastError?: string | null;
   metadata: Record<string, unknown>;
   createdAt: Date;

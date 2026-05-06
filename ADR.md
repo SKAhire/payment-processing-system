@@ -4,6 +4,8 @@ We are using NodeJS with Typescript, Express, Postgres, Redis, BullMQ, and Docke
 
 We are using Layer-based architecture architecture.
 
+For payment flow, we are not using frontend-initiated, client-confirmed payment flow  that are usually used in e-commerce sites. We are using subscription billing, marketplace payouts like method anywhere the server initiates the charge rather than waiting for a user to click pay on a hosted page.
+
 ### Question 1 - Database Schema Design and Migrations
 
 We are using Postgres for our database. We have created a migration script to create the database schema. The reason behind using migrations is to keep the database schema in sync with the codebase. This way, we can easily update the schema without breaking the existing data.

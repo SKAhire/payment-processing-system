@@ -11,4 +11,8 @@ const logger = winston.createLogger({
   transports: [new winston.transports.Console()],
 });
 
+export function createRequestLogger(requestId: string) {
+  return logger.child({ requestId });
+}
+
 export default logger;

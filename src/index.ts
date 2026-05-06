@@ -1,47 +1,66 @@
-import express, { Request, Response, NextFunction } from "express";
 import config from "./config";
+import { createApp } from "./api";
+import { runMigrations } from "./db/migrate";
+import { closePool } from "./db/pool";
+import { closeRedis } from "./db/redis";
+import { startRetryWorker, stopRetryWorker } from "./workers/retryWorker";
+import { startStaleLockWorker, stopStaleLockWorker } from "./workers/staleLockWorker";
+import { startWebhookWorker, stopWebhookWorker } from "./workers/webhookWorker";
+import { retryQueue } from "./workers/retryQueue";
 import logger from "./utils/logger";
-import { errorMiddleware } from "./middlewares/errorMiddleware";
-import { rateLimitMiddleware } from "./middlewares/rateLimitMiddleware";
 
-const app = express();
+async function startServer() {
+  // 1. Run migrations
+  await runMigrations();
 
-app.use(express.json());
-app.use(rateLimitMiddleware);
+  // 2. Create app
+  const app = createApp();
 
-app.get("/health", (req: Request, res: Response) => {
-  res.json({
-    status: "ok",
-    service: "payment-processing-system",
-    timestamp: new Date().toISOString(),
-    environment: config.env,
-    uptime: process.uptime(),
-  });
-});
+  // 3. Start server
+  const server = app.listen(config.port);
 
-app.use(errorMiddleware);
+  // 4. Start workers
+  await startRetryWorker();
+  startStaleLockWorker();
+  await startWebhookWorker();
 
-const server = app.listen(config.port, () => {
-  logger.info(`Server started on port ${config.port}`, {
-    env: config.env,
-    port: config.port,
-  });
-});
+  // 5. Log startup
+  logger.info("Server started", { port: config.port, env: config.env });
 
-process.on("SIGTERM", () => {
-  logger.info("SIGTERM received, shutting down gracefully");
-  server.close(() => {
-    logger.info("HTTP server closed");
+  // Graceful shutdown
+  const shutdown = async () => {
+    logger.info("Shutting down gracefully");
+
+    server.close();
+    await stopRetryWorker();
+    stopStaleLockWorker();
+    await stopWebhookWorker();
+    await retryQueue.close();
+    await closePool();
+    await closeRedis();
+
     process.exit(0);
-  });
+  };
+
+  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
+
+  // Force exit after 10 seconds
+//   setTimeout(() => process.exit(1), 10000).unref();
+}
+
+// Handle process-level errors
+process.on("uncaughtException", (err) => {
+  logger.error("Uncaught exception", { error: err.message, stack: err.stack });
+  process.exit(1);
 });
 
-process.on("SIGINT", () => {
-  logger.info("SIGINT received, shutting down gracefully");
-  server.close(() => {
-    logger.info("HTTP server closed");
-    process.exit(0);
-  });
+process.on("unhandledRejection", (reason) => {
+  logger.error("Unhandled rejection", { reason });
+  process.exit(1);
 });
 
-export default app;
+startServer().catch((err) => {
+  logger.error("Failed to start server", { error: err.message, stack: err.stack });
+  process.exit(1);
+});

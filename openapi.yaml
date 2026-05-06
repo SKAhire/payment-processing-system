@@ -1,0 +1,468 @@
+openapi: 3.0.3
+info:
+  title: Payment Processing System API
+  version: 1.0.0
+  description: |
+    A production-grade payment processing system with retry logic, circuit breaker, 
+    and webhook handling. This API supports payment initiation, status tracking, 
+    and asynchronous webhook callbacks.
+
+    ## Features
+    - Idempotent payment creation via UUID v4 idempotency keys
+    - Full audit trail via payment events
+    - Configurable retry logic with exponential backoff
+    - Circuit breaker for gateway protection
+    - Rate limiting (100 requests/minute per IP)
+    - Webhook signature verification (HMAC-SHA256)
+
+servers:
+  - url: http://localhost:3000/api/v1
+    description: Development server
+
+paths:
+  /payments:
+    post:
+      summary: Create a new payment
+      description: |
+        Initiates a payment charge through the gateway. This endpoint is idempotent:
+        repeated calls with the same `Idempotency-Key` header will return the same
+        payment record without creating duplicates.
+      operationId: createPayment
+      tags:
+        - Payments
+      headers:
+        Idempotency-Key:
+          required: true
+          description: UUID v4 string to ensure idempotent payment creation
+          schema:
+            type: string
+            format: uuid
+            example: "550e8400-e29b-41d4-a716-446655440000"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePaymentRequest'
+      responses:
+        '201':
+          description: Payment created successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '409':
+          $ref: '#/components/responses/IdempotencyConflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /payments/{id}:
+    get:
+      summary: Retrieve payment by ID
+      description: |
+        Fetches a payment by its unique identifier. Does not expose internal
+        fields such as `lockedAt`, `lockedBy`, `nextRetryAt`, or `maxRetries`.
+      operationId: getPayment
+      tags:
+        - Payments
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: UUID of the payment
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Payment found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /payments/{id}/events:
+    get:
+      summary: Get payment event history
+      description: |
+        Returns the complete audit trail of state transitions for a payment,
+        ordered chronologically by `occurredAt`.
+      operationId: getPaymentEvents
+      tags:
+        - Payments
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: UUID of the payment
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Array of payment events
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PaymentEvent'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /webhooks/gateway:
+    post:
+      summary: Gateway webhook endpoint
+      description: |
+        Receives asynchronous payment status updates from the payment gateway.
+        Requires `X-Webhook-Signature` header for HMAC-SHA256 verification.
+        Always returns 200 to acknowledge receipt (even on validation failures),
+        preventing gateway retry storms.
+      operationId: handleGatewayWebhook
+      tags:
+        - Webhooks
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookPayload'
+      responses:
+        '200':
+          description: Webhook received (may be duplicate)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  received:
+                    type: boolean
+                    example: true
+                  duplicate:
+                    type: boolean
+                    description: True if this webhook was already processed
+                    example: false
+      security: []
+
+  /health:
+    get:
+      summary: Health check
+      description: |
+        Returns service health status including database and Redis connectivity.
+        Used by load balancers and monitoring systems.
+      operationId: checkHealth
+      tags:
+        - Health
+      responses:
+        '200':
+          description: All systems operational
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '503':
+          description: Service degraded (one or more dependencies unhealthy)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: Idempotency-Key
+
+  schemas:
+    CreatePaymentRequest:
+      type: object
+      required:
+        - amount
+        - currency
+        - idempotencyKey (via header)
+      properties:
+        amount:
+          type: integer
+          minimum: 1
+          description: Amount in smallest currency unit (cents/paise)
+          example: 1000
+        currency:
+          type: string
+          minLength: 3
+          maxLength: 3
+          description: ISO 4217 currency code (uppercase)
+          example: USD
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+          description: Optional key-value pairs for tracking
+          example:
+            customerId: cust_12345
+            invoiceId: inv_67890
+
+    PaymentResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Internal payment UUID
+        idempotencyKey:
+          type: string
+          format: uuid
+          description: Client-provided idempotency key
+        amount:
+          type: integer
+          description: Amount in smallest currency unit
+        currency:
+          type: string
+          description: ISO 4217 currency code
+        status:
+          type: string
+          enum:
+            - pending
+            - processing
+            - success
+            - failed
+            - permanently_failed
+            - refunded
+          description: Current payment status
+        gatewayReference:
+          type: string
+          nullable: true
+          description: Gateway-assigned payment ID (present on success)
+        retryCount:
+          type: integer
+          description: Number of retry attempts made
+        lastError:
+          type: string
+          nullable: true
+          description: Last error message (if status is failed/permanently_failed)
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+          description: User-provided metadata
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    PaymentEvent:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        paymentId:
+          type: string
+          format: uuid
+        fromStatus:
+          type: string
+          enum:
+            - pending
+            - processing
+            - success
+            - failed
+            - permanently_failed
+            - refunded
+          nullable: true
+        toStatus:
+          type: string
+          enum:
+            - pending
+            - processing
+            - success
+            - failed
+            - permanently_failed
+            - refunded
+        actor:
+          type: string
+          description: Who triggered the transition (system|webhook|worker-id)
+        reason:
+          type: string
+          nullable: true
+          description: Human-readable reason for the transition
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+          description: Additional context (e.g., retry attempt, error details)
+        occurredAt:
+          type: string
+          format: date-time
+
+    WebhookPayload:
+      type: object
+      required:
+        - id
+        - type
+        - data
+      properties:
+        id:
+          type: string
+          description: Gateway-assigned webhook event ID (globally unique)
+        type:
+          type: string
+          enum:
+            - payment.succeeded
+            - payment.failed
+          description: Stripe-compatible webhook event type
+        data:
+          type: object
+          properties:
+            paymentId:
+              type: string
+              format: uuid
+              description: Our internal payment UUID
+            gatewayReference:
+              type: string
+              description: Gateway payment reference (should match charge result)
+            status:
+              type: string
+              enum:
+                - succeeded
+                - failed
+          required:
+            - paymentId
+            - status
+
+    HealthResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+            - degraded
+        db:
+          type: string
+          enum:
+            - ok
+            - error
+        redis:
+          type: string
+          enum:
+            - ok
+            - error
+        uptime:
+          type: number
+          description: Process uptime in seconds
+        timestamp:
+          type: string
+          format: date-time
+
+  responses:
+    ValidationError:
+      description: Invalid request (bad data, missing fields)
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: object
+                properties:
+                  code:
+                    type: string
+                    enum: [VALIDATION_ERROR]
+                  message:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        field:
+                          type: string
+                        message:
+                          type: string
+                        value:
+                          type: string
+
+    IdempotencyConflict:
+      description: Duplicate idempotency key (payment already exists)
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: object
+                properties:
+                  code:
+                    type: string
+                    enum: [IDEMPOTENCY_CONFLICT]
+                  message:
+                    type: string
+
+    NotFound:
+      description: Resource not found (invalid payment ID)
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: object
+                properties:
+                  code:
+                    type: string
+                    enum: [PAYMENT_NOT_FOUND]
+                  message:
+                    type: string
+
+    InternalError:
+      description: Unexpected server error
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: object
+                properties:
+                  code:
+                    type: string
+                    enum: [INTERNAL_ERROR]
+                  message:
+                    type: string
+                  requestId:
+                    type: string
+                    description: Request trace ID for debugging
+
+  x-code-samples:
+    - lang: curl
+      label: Create Payment
+      source: |
+        curl -X POST http://localhost:3000/api/v1/payments \\
+          -H "Idempotency-Key: 550e8400-e29b-41d4-a716-446655440000" \\
+          -H "Content-Type: application/json" \\
+          -d '{"amount":1000,"currency":"USD"}'
+
+    - lang: curl
+      label: Get Payment
+      source: |
+        curl http://localhost:3000/api/v1/payments/{payment-id}
+
+    - lang: curl
+      label: Simulate Webhook
+      source: |
+        curl -X POST http://localhost:3000/webhooks/gateway \\
+          -H "X-Webhook-Signature: $(echo -n '{"id":"evt_123",...}' | openssl dgst -sha256 -hmac 'whsec_secret')" \\
+          -H "Content-Type: application/json" \\
+          -d '{"id":"evt_123","type":"payment.succeeded","data":{"paymentId":"..."}'
